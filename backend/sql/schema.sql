@@ -1,3 +1,5 @@
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
 CREATE TABLE users (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email TEXT  NOT NULL UNIQUE CHECK (email = lower(email)),
@@ -55,3 +57,64 @@ CREATE TABLE room_state (
     )
 );
 
+CREATE TABLE queue_items (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    room_id BIGINT NOT NULL REFERENCES rooms (id) ON DELETE CASCADE,
+    track_id BIGINT NOT NULL REFERENCES tracks (id),
+    added_by BIGINT REFERENCES users (id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    played_at TIMESTAMPTZ,
+    skipped BOOLEAN NOT NULL DEFAULT false,
+    CONSTRAINT queue_items_skip_after_play CHECK (
+        (played_at IS NULL     AND skipped = false) OR
+        (played_at IS NOT NULL AND skipped = false) OR
+        (played_at IS NOT NULL AND skipped = true)
+    )
+);
+
+CREATE TABLE room_phases (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    room_id BIGINT NOT NULL REFERENCES rooms (id) ON DELETE CASCADE,
+    phase TEXT NOT NULL CHECK (phase IN ('focus', 'break')),
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    CONSTRAINT room_phases_ended_at CHECK (
+        (ended_at IS NULL) OR
+        (ended_at IS NOT NULL AND ended_at > started_at)
+    ),
+    CONSTRAINT room_phases_no_overlap EXCLUDE USING gist (
+        room_id WITH =,
+        tstzrange(started_at, ended_at) WITH &&
+    )
+);
+
+CREATE TABLE focus_sessions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    room_id BIGINT NOT NULL REFERENCES rooms (id) ON DELETE CASCADE,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at TIMESTAMPTZ,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT focus_sessions_ended_at CHECK (
+        (ended_at IS NULL) OR
+        (ended_at IS NOT NULL AND ended_at >= started_at)
+    ),
+    CONSTRAINT focus_sessions_last_seen CHECK (
+        last_seen_at >= started_at AND
+        (ended_at IS NULL OR last_seen_at <= ended_at)
+    )
+);
+
+CREATE UNIQUE INDEX focus_sessions_one_open
+    ON focus_sessions (user_id) WHERE ended_at IS NULL;
+
+CREATE TABLE session_interruptions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    session_id BIGINT NOT NULL REFERENCES focus_sessions (id) ON DELETE CASCADE,
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    CONSTRAINT session_interruptions_ended_at CHECK (
+        (ended_at IS NULL) OR
+        (ended_at IS NOT NULL AND ended_at > started_at)
+    )
+);
